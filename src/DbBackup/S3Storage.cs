@@ -8,9 +8,9 @@ namespace DbBackup;
 
 /// <summary>
 /// Keeps encrypted backups in S3 storage, such as Amazon S3, Cloudflare R2 or Backblaze B2.
-/// Create one and use it for all your backups.
+/// For more safety, use a key that can only add files, and let a lifecycle rule of the service delete old ones.
 /// </summary>
-public sealed class S3Storage : IDisposable
+public sealed class S3Storage : CloudStorage
 {
     private const int SmallestPart = 16 * 1024 * 1024;
     private const int MostParts = 10_000; // A limit of S3 itself.
@@ -51,46 +51,8 @@ public sealed class S3Storage : IDisposable
         });
     }
 
-    /// <summary>
-    /// Deletes old backups of one database from the bucket. Only files that DbBackup made and named are deleted.
-    /// The key needs permission to list and delete. For more safety, use a key that cannot delete
-    /// and let a lifecycle rule of your storage service remove old files.
-    /// </summary>
-    /// <param name="database">The database name.</param>
-    /// <param name="keepDays">Backups younger than this stay.</param>
-    /// <param name="keepAtLeast">This many of the newest backups always stay, whatever their age.</param>
-    /// <param name="cancellationToken">Stops the work.</param>
-    /// <returns>The names of the deleted files.</returns>
-    /// <exception cref="CloudBackupException">The storage service refused or could not be reached.</exception>
-    public async Task<IReadOnlyList<string>> DeleteOldAsync(
-        string database, int keepDays, int keepAtLeast = 3, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(database)) throw new ArgumentException("A database name is required", nameof(database));
-        try
-        {
-            var names = new List<string>();
-            var request = new ListObjectsV2Request { BucketName = _bucket, Prefix = OldBackups.SafeName(database) + "_" };
-            ListObjectsV2Response page;
-            do
-            {
-                page = await _client.ListObjectsV2Async(request, cancellationToken).ConfigureAwait(false);
-                names.AddRange((page.S3Objects ?? []).Select(o => o.Key));
-                request.ContinuationToken = page.NextContinuationToken;
-            }
-            while (page.IsTruncated == true);
-
-            var old = OldBackups.Choose(names, database, keepDays, keepAtLeast, DateTime.Now);
-            foreach (var name in old) await _client.DeleteObjectAsync(_bucket, name, cancellationToken).ConfigureAwait(false);
-            return old;
-        }
-        catch (Exception e) when (Explain(e) is not null)
-        {
-            throw new CloudBackupException(Explain(e)!, e);
-        }
-    }
-
     /// <inheritdoc />
-    public void Dispose() => _client.Dispose();
+    protected override void Dispose(bool disposing) => _client.Dispose();
 
     internal static string RegionOf(string host)
     {
@@ -99,9 +61,7 @@ public sealed class S3Storage : IDisposable
         return match.Success ? match.Groups[1].Value : "us-east-1";
     }
 
-    internal static int PartSize(long totalSize) => (int)Math.Max(SmallestPart, (totalSize + MostParts - 1) / MostParts);
-
-    internal async Task UploadAsync(string name, IEnumerable<byte[]> pieces, long totalSize, CancellationToken cancellationToken)
+    internal override async Task UploadAsync(string name, IEnumerable<byte[]> pieces, long totalSize, CancellationToken cancellationToken)
     {
         string? uploadId = null;
         try
@@ -110,23 +70,10 @@ public sealed class S3Storage : IDisposable
                 new InitiateMultipartUploadRequest { BucketName = _bucket, Key = name }, cancellationToken).ConfigureAwait(false)).UploadId;
 
             var done = new List<PartETag>();
-            var part = new byte[PartSize(totalSize)];
-            var used = 0;
-            foreach (var piece in pieces)
+            foreach (var part in Parts(pieces, PartSize(totalSize, SmallestPart, MostParts)))
             {
-                for (var taken = 0; taken < piece.Length;)
-                {
-                    var count = Math.Min(piece.Length - taken, part.Length - used);
-                    Buffer.BlockCopy(piece, taken, part, used, count);
-                    taken += count;
-                    used += count;
-                    if (used < part.Length) continue;
-                    done.Add(await SendPartAsync(name, uploadId, done.Count + 1, part, used, cancellationToken).ConfigureAwait(false));
-                    used = 0;
-                }
+                done.Add(await SendPartAsync(name, uploadId, done.Count + 1, part, cancellationToken).ConfigureAwait(false));
             }
-
-            if (used > 0) done.Add(await SendPartAsync(name, uploadId, done.Count + 1, part, used, cancellationToken).ConfigureAwait(false));
 
             // The file only appears in the bucket now, when every part has arrived.
             await _client.CompleteMultipartUploadAsync(
@@ -141,22 +88,45 @@ public sealed class S3Storage : IDisposable
         }
     }
 
-    internal async Task DownloadAsync(string name, string password, Stream output, CancellationToken cancellationToken)
+    internal override async Task<Stream> OpenAsync(string name, CancellationToken cancellationToken)
     {
         try
         {
-            using var response = await _client.GetObjectAsync(_bucket, name, cancellationToken).ConfigureAwait(false);
-            using var stop = cancellationToken.Register(response.Dispose);
-            using var input = new BufferedStream(response.ResponseStream, AgeFormat.ChunkSize);
-            foreach (var piece in AgeFormat.Decrypt(input, password))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                output.Write(piece, 0, piece.Length);
-            }
+            return (await _client.GetObjectAsync(_bucket, name, cancellationToken).ConfigureAwait(false)).ResponseStream;
         }
-        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (Explain(e) is not null)
         {
-            throw new OperationCanceledException("The download was cancelled", cancellationToken);
+            throw new CloudBackupException(Explain(e)!, e);
+        }
+    }
+
+    private protected override async Task<List<CloudFile>> ListAsync(string prefix, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var files = new List<CloudFile>();
+            var request = new ListObjectsV2Request { BucketName = _bucket, Prefix = prefix };
+            ListObjectsV2Response page;
+            do
+            {
+                page = await _client.ListObjectsV2Async(request, cancellationToken).ConfigureAwait(false);
+                files.AddRange((page.S3Objects ?? []).Select(o => new CloudFile(o.Key, o.Key)));
+                request.ContinuationToken = page.NextContinuationToken;
+            }
+            while (page.IsTruncated == true);
+            return files;
+        }
+        catch (Exception e) when (Explain(e) is not null)
+        {
+            throw new CloudBackupException(Explain(e)!, e);
+        }
+    }
+
+    private protected override async Task DeleteAsync(CloudFile file, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _client.DeleteObjectAsync(_bucket, file.Id, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (Explain(e) is not null)
         {
@@ -165,9 +135,9 @@ public sealed class S3Storage : IDisposable
     }
 
     // The library signs each part with its SHA-256 and tries again after a short network failure.
-    private async Task<PartETag> SendPartAsync(string name, string uploadId, int number, byte[] part, int length, CancellationToken cancellationToken)
+    private async Task<PartETag> SendPartAsync(string name, string uploadId, int number, ArraySegment<byte> part, CancellationToken cancellationToken)
     {
-        using var stream = new MemoryStream(part, 0, length, writable: false);
+        using var stream = new MemoryStream(part.Array!, part.Offset, part.Count, writable: false);
         var response = await _client.UploadPartAsync(
             new UploadPartRequest
             {
@@ -175,7 +145,7 @@ public sealed class S3Storage : IDisposable
                 Key = name,
                 UploadId = uploadId,
                 PartNumber = number,
-                PartSize = length,
+                PartSize = part.Count,
                 InputStream = stream,
                 UseChunkEncoding = false,
             },
@@ -208,12 +178,4 @@ public sealed class S3Storage : IDisposable
             $"Cannot reach the storage service: {e.Message}",
         _ => null,
     };
-}
-
-/// <summary>A cloud upload or download failed. The message explains why in plain words.</summary>
-public sealed class CloudBackupException : Exception
-{
-    internal CloudBackupException(string message, Exception? inner = null) : base(message, inner)
-    {
-    }
 }

@@ -132,35 +132,90 @@ public class OldBackupsTests
     [Fact]
     public void Big_files_stay_under_the_part_limit()
     {
-        Assert.Equal(16 * 1024 * 1024, S3Storage.PartSize(1000));
+        Assert.Equal(500, CloudStorage.PartSize(1000, smallest: 500, mostParts: 10_000));
         const long TwoTerabytes = 2L << 40;
-        Assert.InRange((TwoTerabytes + S3Storage.PartSize(TwoTerabytes) - 1) / S3Storage.PartSize(TwoTerabytes), 1, 10_000);
+        var size = CloudStorage.PartSize(TwoTerabytes, smallest: 500, mostParts: 10_000);
+        Assert.InRange((TwoTerabytes + size - 1) / size, 9_000, 10_000);
     }
 }
 
-/// <summary>These need a real S3 server, so they are skipped unless DBBACKUP_TEST_S3 has its address.</summary>
-public sealed class S3FactAttribute : FactAttribute
+/// <summary>These need a real server, so they are skipped unless an environment variable has its address.</summary>
+public sealed class CloudFactAttribute : FactAttribute
 {
-    public static readonly string? Address = Environment.GetEnvironmentVariable("DBBACKUP_TEST_S3");
+    /// <summary>Address of an S3 server with the bucket "dbbackup-test", the key "test-key" and the secret "test-secret".</summary>
+    public static readonly string? S3 = Environment.GetEnvironmentVariable("DBBACKUP_TEST_S3");
 
-    public S3FactAttribute()
+    /// <summary>A Blob SAS URL of an Azure or Azurite container, with all permissions.</summary>
+    public static readonly string? Azure = Environment.GetEnvironmentVariable("DBBACKUP_TEST_AZURE");
+
+    public CloudFactAttribute()
     {
-        if (Address is null) Skip = "Set DBBACKUP_TEST_S3 to the address of a test S3 server";
+        if (S3 is null || Azure is null) Skip = "Set DBBACKUP_TEST_S3 and DBBACKUP_TEST_AZURE to test servers";
     }
 }
 
-[Collection(nameof(TestServer))]
-public class S3Tests(TestServer server)
+public class S3Tests(TestServer server) : CloudTests(server)
 {
-    private const string Password = "a long test password";
+    protected override CloudStorage Connect() => Connect("dbbackup-test", "test-secret");
 
-    // The test server must have this bucket and this key.
-    private static S3Storage Connect(string bucket = "dbbackup-test", string secret = "test-secret") =>
-        new(S3FactAttribute.Address!, bucket, "test-key", secret);
+    private static S3Storage Connect(string bucket, string secret) => new(CloudFactAttribute.S3!, bucket, "test-key", secret);
 
-    private string NewFolder() => Directory.CreateDirectory(Path.Combine(server.Folder, Guid.NewGuid().ToString("N"))).FullName;
+    [CloudFact]
+    public async Task Mistakes_have_clear_messages()
+    {
+        var file = NewFile("small.bak");
+        using var wrongSecret = Connect("dbbackup-test", "wrong");
+        await FailsAsync("key is wrong", () => file.UploadAsync(wrongSecret, Password));
+        // A download, because some small S3 servers create a missing bucket when you upload to it.
+        using var wrongBucket = Connect("dbbackup-nowhere", "test-secret");
+        await FailsAsync("does not exist", () => BackupFile.DownloadAsync(wrongBucket, "a.bak.age", Password, NewFolder()));
+        using var offline = new S3Storage("http://127.0.0.1:1", "x", "x", "x");
+        await FailsAsync("Cannot reach", () => file.UploadAsync(offline, Password));
+    }
+}
 
-    [S3Fact]
+public class AzureTests(TestServer server) : CloudTests(server)
+{
+    protected override CloudStorage Connect() => new AzureStorage(CloudFactAttribute.Azure!);
+
+    [CloudFact]
+    public async Task Mistakes_have_clear_messages()
+    {
+        var file = NewFile($"{Guid.NewGuid():N}.bak");
+        using var cloud = Connect();
+        await file.UploadAsync(cloud, Password);
+        await FailsAsync("already in the container", () => file.UploadAsync(cloud, Password));
+        using var wrongKey = new AzureStorage(CloudFactAttribute.Azure!.Replace("sig=", "sig=x"));
+        await FailsAsync("did not accept the link", () => file.UploadAsync(wrongKey, Password));
+        using var offline = new AzureStorage("http://127.0.0.1:1/container?sig=x");
+        offline.Web.Wait = _ => TimeSpan.Zero;
+        await FailsAsync("Cannot reach", () => file.UploadAsync(offline, Password));
+    }
+}
+
+/// <summary>What every cloud must be able to do.</summary>
+[Collection(nameof(TestServer))]
+public abstract class CloudTests(TestServer server)
+{
+    protected const string Password = "a long test password";
+
+    protected abstract CloudStorage Connect();
+
+    protected string NewFolder() => Directory.CreateDirectory(Path.Combine(server.Folder, Guid.NewGuid().ToString("N"))).FullName;
+
+    protected BackupFile NewFile(string name, int length = 10)
+    {
+        var bytes = new byte[length];
+        new Random(length).NextBytes(bytes);
+        var path = Path.Combine(NewFolder(), name);
+        File.WriteAllBytes(path, bytes);
+        return new BackupFile(path);
+    }
+
+    protected static async Task FailsAsync(string message, Func<Task> action) =>
+        Assert.Contains(message, (await Assert.ThrowsAsync<CloudBackupException>(action)).Message);
+
+    [CloudFact]
     public async Task A_backup_survives_the_trip_to_the_cloud_and_back()
     {
         using var cloud = Connect();
@@ -170,78 +225,55 @@ public class S3Tests(TestServer server)
 
         var folder = NewFolder();
         var downloaded = await BackupFile.DownloadAsync(cloud, name, Password, folder);
-        Assert.Equal(File.ReadAllBytes(backup.Path), File.ReadAllBytes(downloaded.Path));
+        Assert.True(File.ReadAllBytes(backup.Path).SequenceEqual(File.ReadAllBytes(downloaded.Path)));
         Assert.True((await downloaded.TestAsync(TestServer.ConnectionString)).Works);
 
         await Assert.ThrowsAsync<IOException>(() => BackupFile.DownloadAsync(cloud, name, Password, folder));
         Assert.Single(Directory.GetFiles(folder));
     }
 
-    [S3Fact]
+    [CloudFact]
     public async Task A_file_with_many_parts_arrives_complete()
     {
         using var cloud = Connect();
-        var path = Path.Combine(NewFolder(), "big.bak");
-        var bytes = new byte[40 * 1024 * 1024 + 123];
-        new Random(1).NextBytes(bytes);
-        File.WriteAllBytes(path, bytes);
-        var name = await new BackupFile(path).UploadAsync(cloud, Password);
+        var file = NewFile($"big {Guid.NewGuid():N} #1 100%.bak", 40 * 1024 * 1024 + 123);
+        var name = await file.UploadAsync(cloud, Password);
         var downloaded = await BackupFile.DownloadAsync(cloud, name, Password, NewFolder());
-        Assert.True(bytes.SequenceEqual(File.ReadAllBytes(downloaded.Path)));
+        Assert.True(File.ReadAllBytes(file.Path).SequenceEqual(File.ReadAllBytes(downloaded.Path)));
     }
 
-    [S3Fact]
-    public async Task Mistakes_give_clear_messages_and_leave_nothing_behind()
+    [CloudFact]
+    public async Task A_failed_download_leaves_nothing_behind()
     {
         using var cloud = Connect();
-        var path = Path.Combine(NewFolder(), "small.bak");
-        File.WriteAllText(path, "content");
-        var file = new BackupFile(path);
+        var file = NewFile($"{Guid.NewGuid():N}.bak");
         var name = await file.UploadAsync(cloud, Password);
         var folder = NewFolder();
-
-        async Task Fails(string message, Func<Task> action) =>
-            Assert.Contains(message, (await Assert.ThrowsAsync<CloudBackupException>(action)).Message);
-
-        await Fails("password is wrong", () => BackupFile.DownloadAsync(cloud, name, "other", folder));
-        await Fails("no backup with this name", () => BackupFile.DownloadAsync(cloud, "missing.bak.age", Password, folder));
-        using var wrongSecret = Connect(secret: "wrong");
-        await Fails("key is wrong", () => file.UploadAsync(wrongSecret, Password));
-        // A download, because some small S3 servers create a missing bucket when you upload to it.
-        using var wrongBucket = Connect("dbbackup-nowhere");
-        await Fails("does not exist", () => BackupFile.DownloadAsync(wrongBucket, name, Password, folder));
-        using var offline = new S3Storage("http://127.0.0.1:1", "x", "x", "x");
-        await Fails("Cannot reach", () => file.UploadAsync(offline, Password));
+        await FailsAsync("password is wrong", () => BackupFile.DownloadAsync(cloud, name, "other", folder));
+        await FailsAsync("no backup with this name", () => BackupFile.DownloadAsync(cloud, "missing.bak.age", Password, folder));
         await Assert.ThrowsAsync<ArgumentException>(() => file.UploadAsync(cloud, ""));
         Assert.Empty(Directory.GetFiles(folder));
     }
 
-    [S3Fact]
+    [CloudFact]
     public async Task A_cancelled_upload_does_not_appear()
     {
         using var cloud = Connect();
-        var path = Path.Combine(NewFolder(), "cancelled.bak");
-        File.WriteAllBytes(path, new byte[60 * 1024 * 1024]);
-        using var cancel = new CancellationTokenSource(1500);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-        {
-            await new BackupFile(path).UploadAsync(cloud, Password, cancel.Token);
-            cancel.Token.ThrowIfCancellationRequested();
-        });
+        var file = NewFile($"{Guid.NewGuid():N}.bak", 200 * 1024 * 1024);
+        using var cancel = new CancellationTokenSource(2500);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => file.UploadAsync(cloud, Password, cancel.Token));
+        await FailsAsync("no backup with this name", () => BackupFile.DownloadAsync(cloud, Path.GetFileName(file.Path) + ".age", Password, NewFolder()));
     }
 
-    [S3Fact]
-    public async Task Old_backups_are_deleted_from_the_cloud_and_others_stay()
+    [CloudFact]
+    public async Task Old_backups_are_deleted_and_others_stay()
     {
         using var cloud = Connect();
         var database = "Old" + Guid.NewGuid().ToString("N");
-        var folder = NewFolder();
         var names = new List<string>();
         foreach (var days in new[] { 0, 1, 20, 30 })
         {
-            var path = Path.Combine(folder, OldBackups.FileName(database, DateTime.Now.AddDays(-days)));
-            File.WriteAllText(path, "x");
-            names.Add(await new BackupFile(path).UploadAsync(cloud, Password));
+            names.Add(await NewFile(OldBackups.FileName(database, DateTime.Now.AddDays(-days))).UploadAsync(cloud, Password));
         }
 
         Assert.Equal([names[3]], await cloud.DeleteOldAsync(database, keepDays: 7, keepAtLeast: 3));

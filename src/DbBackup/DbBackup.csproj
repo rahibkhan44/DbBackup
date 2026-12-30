@@ -8,9 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
-    <!-- CA1510: ThrowIfNull does not exist on .NET Framework.
+    <!-- CA1510, CA1835, CA1846, CA1850, CA2016, CA2249: they ask for methods that .NET Framework does not have.
          CA2100: BACKUP and RESTORE do not accept parameters everywhere. Every value placed in the text is quoted by Sql.Text or Sql.Name. -->
-    <NoWarn>$(NoWarn);CA1510;CA2100</NoWarn>
+    <NoWarn>$(NoWarn);CA1510;CA1835;CA1846;CA1850;CA2016;CA2249;CA2100</NoWarn>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
@@ -18,8 +18,8 @@
     <PackageId>DbBackup</PackageId>
     <Version>0.1.0</Version>
     <Authors>Rahib Khan</Authors>
-    <Description>Back up a SQL Server database to any folder, and prove the backup works by restoring a temporary copy.</Description>
-    <PackageTags>sql-server;sqlserver;mssql;backup;restore;restore-test;verify;bak;checkdb;localdb</PackageTags>
+    <Description>Back up a SQL Server database, prove the backup works by restoring a temporary copy, and keep it encrypted in S3, Azure, Google Drive or OneDrive.</Description>
+    <PackageTags>sql-server;sqlserver;mssql;backup;restore;restore-test;verify;bak;checkdb;localdb;s3;azure;google-drive;onedrive;encryption</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/rahibkhan44/DbBackup</PackageProjectUrl>
@@ -32,10 +32,13 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <!-- Only here to replace the older version SqlClient asks for: CVE-2026-128145 and CVE-2026-136570. -->
+    <Reference Include="System.Net.Http" Condition="'$(TargetFramework)' == 'net472'" />
     <PackageReference Include="System.Text.Json" Version="10.0.16" Condition="'$(TargetFramework)' == 'net472'" />
     <PackageReference Include="AWSSDK.S3" Version="4.0.104.12" />
     <!-- For the age encryption format. .NET itself does not have these ciphers on every Windows version. -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <!-- Keeps the Google and Microsoft sign-in readable only for the same Windows user. -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.21" />
     <InternalsVisibleTo Include="DbBackup.Tests" />
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>

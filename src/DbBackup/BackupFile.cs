@@ -89,7 +89,7 @@ public sealed class BackupFile
     }
 
     /// <summary>
-    /// Encrypts the backup on this computer and uploads it. The file appears in the bucket only when all of it has arrived.
+    /// Encrypts the backup on this computer and uploads it. The file appears in the cloud only when all of it has arrived.
     /// Test the backup first, so that you never store a broken one.
     /// </summary>
     /// <param name="storage">Your storage.</param>
@@ -97,9 +97,9 @@ public sealed class BackupFile
     /// Locks the file. Nobody can open the backup without it, so keep a copy of the password away from this computer.
     /// </param>
     /// <param name="cancellationToken">Stops the upload.</param>
-    /// <returns>The name of the file in the bucket.</returns>
+    /// <returns>The name of the file in the cloud.</returns>
     /// <exception cref="CloudBackupException">The upload failed.</exception>
-    public async Task<string> UploadAsync(S3Storage storage, string password, CancellationToken cancellationToken = default)
+    public async Task<string> UploadAsync(CloudStorage storage, string password, CancellationToken cancellationToken = default)
     {
         if (storage is null) throw new ArgumentNullException(nameof(storage));
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("A password is required", nameof(password));
@@ -124,7 +124,7 @@ public sealed class BackupFile
     /// <param name="cancellationToken">Stops the download.</param>
     /// <exception cref="CloudBackupException">The download failed, the password is wrong or the file is damaged.</exception>
     public static async Task<BackupFile> DownloadAsync(
-        S3Storage storage, string name, string password, string folder, CancellationToken cancellationToken = default)
+        CloudStorage storage, string name, string password, string folder, CancellationToken cancellationToken = default)
     {
         if (storage is null) throw new ArgumentNullException(nameof(storage));
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("A password is required", nameof(password));

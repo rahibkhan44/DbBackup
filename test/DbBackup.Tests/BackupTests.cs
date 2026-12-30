@@ -195,6 +195,21 @@ public sealed class BackupTests(TestServer server) : IDisposable
     }
 
     [Fact]
+    public async Task Deletes_old_files_from_the_folder()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(server.Folder, "old")).FullName;
+        var database = new SqlServerBackup(server.DatabaseConnection);
+        var current = await database.BackupAsync(folder);
+        var old = Path.Combine(folder, OldBackups.FileName(server.Database, DateTime.Now.AddDays(-30)));
+        File.WriteAllText(old, "old");
+        File.WriteAllText(Path.Combine(folder, "accounts.xlsx"), "not ours");
+        Assert.Empty(database.DeleteOld(folder, keepDays: 7, keepAtLeast: 2));
+        Assert.Equal([Path.GetFileName(old)], database.DeleteOld(folder, keepDays: 7, keepAtLeast: 1));
+        Assert.True(File.Exists(current.Path));
+        Assert.Equal(2, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
     public async Task Finds_the_newest_file()
     {
         var folder = Directory.CreateDirectory(Path.Combine(server.Folder, "newest")).FullName;
