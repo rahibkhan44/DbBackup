@@ -9,6 +9,8 @@ public sealed class BackupFile
     /// <summary>Every temporary database starts with this.</summary>
     public const string TemporaryPrefix = "DbBackupTest_";
 
+    private const string EncryptedEnding = ".age";
+
     /// <summary>Uses a backup you already have.</summary>
     /// <param name="path">Full path to the file.</param>
     public BackupFile(string path)
@@ -84,6 +86,72 @@ public sealed class BackupFile
 
         result.Took = timer.Elapsed;
         return result;
+    }
+
+    /// <summary>
+    /// Encrypts the backup on this computer and uploads it. The file appears in the bucket only when all of it has arrived.
+    /// Test the backup first, so that you never store a broken one.
+    /// </summary>
+    /// <param name="storage">Your storage.</param>
+    /// <param name="password">
+    /// Locks the file. Nobody can open the backup without it, so keep a copy of the password away from this computer.
+    /// </param>
+    /// <param name="cancellationToken">Stops the upload.</param>
+    /// <returns>The name of the file in the bucket.</returns>
+    /// <exception cref="CloudBackupException">The upload failed.</exception>
+    public async Task<string> UploadAsync(S3Storage storage, string password, CancellationToken cancellationToken = default)
+    {
+        if (storage is null) throw new ArgumentNullException(nameof(storage));
+        if (string.IsNullOrEmpty(password)) throw new ArgumentException("A password is required", nameof(password));
+
+        var name = System.IO.Path.GetFileName(Path) + EncryptedEnding;
+
+        // Encryption is heavy work, so keep it off the window of a desktop app.
+        await Task.Run(async () =>
+        {
+            using var file = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var pieces = AgeFormat.Encrypt(file, password, out var size);
+            await storage.UploadAsync(name, pieces, size, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+        return name;
+    }
+
+    /// <summary>Downloads a backup and opens it with its password. An existing file is never replaced.</summary>
+    /// <param name="storage">Your storage.</param>
+    /// <param name="name">The name that <see cref="UploadAsync"/> returned.</param>
+    /// <param name="password">The password it was uploaded with.</param>
+    /// <param name="folder">Where to save the file on this computer.</param>
+    /// <param name="cancellationToken">Stops the download.</param>
+    /// <exception cref="CloudBackupException">The download failed, the password is wrong or the file is damaged.</exception>
+    public static async Task<BackupFile> DownloadAsync(
+        S3Storage storage, string name, string password, string folder, CancellationToken cancellationToken = default)
+    {
+        if (storage is null) throw new ArgumentNullException(nameof(storage));
+        if (string.IsNullOrEmpty(password)) throw new ArgumentException("A password is required", nameof(password));
+
+        var fileName = System.IO.Path.GetFileName(name);
+        if (fileName.EndsWith(EncryptedEnding, StringComparison.Ordinal)) fileName = fileName.Substring(0, fileName.Length - EncryptedEnding.Length);
+        if (fileName.Length == 0) throw new ArgumentException("A file name is required", nameof(name));
+        var path = System.IO.Path.Combine(System.IO.Path.GetFullPath(folder), fileName);
+        if (File.Exists(path)) throw new IOException($"{path} already exists");
+
+        // Use another name until the whole file has been checked, so a half download is never taken for a backup.
+        var unfinished = $"{path}.{Guid.NewGuid():N}.partial";
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var file = new FileStream(unfinished, FileMode.CreateNew);
+                await storage.DownloadAsync(name, password, file, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+            File.Move(unfinished, path);
+        }
+        finally
+        {
+            File.Delete(unfinished);
+        }
+
+        return new BackupFile(path);
     }
 
     // One file can hold several backups. Only the newest full one is tested.

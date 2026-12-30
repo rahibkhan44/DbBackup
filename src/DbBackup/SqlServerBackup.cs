@@ -1,4 +1,3 @@
-using System.Globalization;
 using Microsoft.Data.SqlClient;
 
 namespace DbBackup;
@@ -68,6 +67,22 @@ public sealed class SqlServerBackup
         return new BackupFile(path);
     }
 
+    /// <summary>
+    /// Deletes old backups of this database from a folder. Only files that DbBackup made and named are deleted.
+    /// Call it after a new backup has passed its test.
+    /// </summary>
+    /// <param name="folder">The folder, as this computer sees it.</param>
+    /// <param name="keepDays">Backups younger than this stay.</param>
+    /// <param name="keepAtLeast">This many of the newest backups always stay, whatever their age.</param>
+    /// <returns>The names of the deleted files.</returns>
+    public IReadOnlyList<string> DeleteOld(string folder, int keepDays, int keepAtLeast = 3)
+    {
+        var files = new DirectoryInfo(folder).GetFiles().ToDictionary(f => f.Name);
+        var old = OldBackups.Choose(files.Keys, Database, keepDays, keepAtLeast, DateTime.Now);
+        foreach (var name in old) files[name].Delete();
+        return old;
+    }
+
     internal static string FilePath(string folder, string database, DateTime now)
     {
         if (string.IsNullOrWhiteSpace(folder)) throw new ArgumentException("A folder is required", nameof(folder));
@@ -80,8 +95,7 @@ public sealed class SqlServerBackup
             || (folder.Length > 2 && folder[1] == ':' && folder[2] is '\\' or '/');
         if (!isFull) throw new ArgumentException($"Use a full path, such as D:\\Backups. This is not one: {folder}", nameof(folder));
 
-        var safeName = string.Concat(database.Select(c => c < ' ' || "\\/:*?\"<>|".Contains(c) ? '_' : c));
-        return $"{fullFolder}{separator}{safeName}_{now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture)}.bak";
+        return $"{fullFolder}{separator}{OldBackups.FileName(database, now)}";
     }
 }
 
