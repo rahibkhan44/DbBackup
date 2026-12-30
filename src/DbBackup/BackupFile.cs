@@ -1,0 +1,179 @@
+using System.Diagnostics;
+using Microsoft.Data.SqlClient;
+
+namespace DbBackup;
+
+/// <summary>A backup file made by DbBackup or by any other SQL Server tool.</summary>
+public sealed class BackupFile
+{
+    /// <summary>Every temporary database starts with this.</summary>
+    public const string TemporaryPrefix = "DbBackupTest_";
+
+    /// <summary>Uses a backup you already have.</summary>
+    /// <param name="path">Full path to the file.</param>
+    public BackupFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("A path is required", nameof(path));
+        Path = path;
+    }
+
+    /// <summary>Full path to the file, as the SQL Server that made it sees it.</summary>
+    public string Path { get; }
+
+    /// <summary>Finds the newest backup in a folder, or null if there is none.</summary>
+    /// <param name="folder">The folder to look in. Subfolders are not searched.</param>
+    /// <param name="pattern">Which files count, such as <c>Shop_*.bak</c>.</param>
+    public static BackupFile? NewestIn(string folder, string pattern = "*.bak")
+    {
+        var newest = new DirectoryInfo(folder).EnumerateFiles(pattern).OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+        return newest is null ? null : new BackupFile(newest.FullName);
+    }
+
+    /// <summary>
+    /// Restores the backup into a temporary database, checks it for damage, counts the rows and deletes it again.
+    /// A bad backup returns a result and does not throw. Existing databases are never replaced.
+    /// </summary>
+    /// <param name="testServer">
+    /// Connection string of the SQL Server to restore on. Use a separate one, such as LocalDB, not your live server.
+    /// It must be able to read the file, and it cannot be older than the server that made the backup.
+    /// </param>
+    /// <param name="cancellationToken">Stops the test. A restore that has started is finished first, so that the temporary database can be deleted.</param>
+    public async Task<TestResult> TestAsync(string testServer, CancellationToken cancellationToken = default)
+    {
+        var connectionString = new SqlConnectionStringBuilder(testServer)
+        {
+            InitialCatalog = "master",
+            // A pooled connection could keep the temporary database in use.
+            Pooling = false,
+        }.ConnectionString;
+
+        var timer = Stopwatch.StartNew();
+        var result = new TestResult();
+        var name = TemporaryPrefix + Guid.NewGuid().ToString("N");
+        var restoreStarted = false;
+        try
+        {
+            using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            if (await ReadHeaderAsync(connection, result, cancellationToken).ConfigureAwait(false) is { } backup)
+            {
+                var restore = await RestoreCommandAsync(connection, name, backup, cancellationToken).ConfigureAwait(false);
+                restoreStarted = true;
+
+                // Not cancelled on purpose. SQL Server can leave files behind when a restore is interrupted.
+                await Sql.RunAsync(connection, restore, CancellationToken.None).ConfigureAwait(false);
+                await Sql.RunAsync(connection, $"DBCC CHECKDB ({Sql.Text(name)}) WITH NO_INFOMSGS, ALL_ERRORMSGS", cancellationToken).ConfigureAwait(false);
+                result.Tables = await CountRowsAsync(connection, name, cancellationToken).ConfigureAwait(false);
+                result.Status = TestStatus.Works;
+            }
+        }
+        catch (SqlException e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The test was cancelled", e, cancellationToken);
+        }
+        catch (SqlException e)
+        {
+            (result.Status, result.Problem) = SqlProblem.WhenTesting(e, Path);
+            result.Details = SqlProblem.Details(e);
+        }
+        finally
+        {
+            if (restoreStarted && !await TryDropAsync(connectionString, name).ConfigureAwait(false)) result.LeftBehind = name;
+        }
+
+        result.Took = timer.Elapsed;
+        return result;
+    }
+
+    // One file can hold several backups. Only the newest full one is tested.
+    private async Task<(int Position, bool HasChecksums)?> ReadHeaderAsync(SqlConnection connection, TestResult result, CancellationToken cancellationToken)
+    {
+        const byte Full = 1;
+        (int Position, bool HasChecksums)? newest = null;
+        using var command = Sql.Command(connection, $"RESTORE HEADERONLY FROM DISK = {Sql.Text(Path)}");
+        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            // SQL Server lists a half-written backup, but leaves its details empty.
+            if (reader["BackupType"] is DBNull)
+            {
+                result.Status = TestStatus.Broken;
+                result.Problem = SqlProblem.Incomplete;
+                return null;
+            }
+
+            if (Convert.ToByte(reader["BackupType"], null) != Full) continue;
+            newest = (Convert.ToInt32(reader["Position"], null), Convert.ToBoolean(reader["HasBackupChecksums"], null));
+            result.Database = reader["DatabaseName"] as string;
+            result.BackedUpAt = reader["BackupFinishDate"] as DateTime?;
+        }
+
+        if (newest is null) result.Problem = "This file has no full backup in it. Differential and log backups cannot be tested alone";
+        return newest;
+    }
+
+    private async Task<string> RestoreCommandAsync(
+        SqlConnection connection, string name, (int Position, bool HasChecksums) backup, CancellationToken cancellationToken)
+    {
+        string folder;
+        using (var command = Sql.Command(connection, "SELECT CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultDataPath'))"))
+        {
+            folder = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        }
+
+        // Give every file a new name, so the restore can never touch the files of a real database.
+        var moves = new List<string>();
+        using (var command = Sql.Command(connection, $"RESTORE FILELISTONLY FROM DISK = {Sql.Text(Path)} WITH FILE = {backup.Position}"))
+        using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var logicalName = (string)reader["LogicalName"];
+                moves.Add($"MOVE {Sql.Text(logicalName)} TO {Sql.Text($"{folder}{name}_{moves.Count}.tmp")}");
+            }
+        }
+
+        var checksum = backup.HasChecksums ? ", CHECKSUM" : "";
+        return $"RESTORE DATABASE {Sql.Name(name)} FROM DISK = {Sql.Text(Path)} WITH FILE = {backup.Position}{checksum}, {string.Join(", ", moves)}";
+    }
+
+    private static async Task<List<TableRows>> CountRowsAsync(SqlConnection connection, string name, CancellationToken cancellationToken)
+    {
+        var database = Sql.Name(name);
+        var tables = new List<TableRows>();
+        using var command = Sql.Command(connection, $"""
+            SELECT s.name, t.name, SUM(p.rows)
+            FROM {database}.sys.tables t
+            JOIN {database}.sys.schemas s ON s.schema_id = t.schema_id
+            JOIN {database}.sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1)
+            WHERE t.is_ms_shipped = 0
+            GROUP BY s.name, t.name
+            ORDER BY s.name, t.name
+            """);
+        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            tables.Add(new TableRows($"{reader.GetString(0)}.{reader.GetString(1)}", reader.GetInt64(2)));
+        }
+
+        return tables;
+    }
+
+    // Uses a new connection, because the first one may be broken or cancelled.
+    private static async Task<bool> TryDropAsync(string connectionString, string name)
+    {
+        try
+        {
+            using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync().ConfigureAwait(false);
+            await Sql.RunAsync(connection, $"IF DB_ID({Sql.Text(name)}) IS NOT NULL DROP DATABASE {Sql.Name(name)}", CancellationToken.None)
+                .ConfigureAwait(false);
+            return true;
+        }
+        catch (SqlException)
+        {
+            return false;
+        }
+    }
+}

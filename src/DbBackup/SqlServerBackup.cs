@@ -1,0 +1,94 @@
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+
+namespace DbBackup;
+
+/// <summary>Backs up one SQL Server database.</summary>
+public sealed class SqlServerBackup
+{
+    private readonly string _connectionString;
+
+    /// <summary>Chooses the database to back up.</summary>
+    /// <param name="connectionString">A normal connection string. It must include the database name.</param>
+    public SqlServerBackup(string connectionString)
+    {
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (string.IsNullOrWhiteSpace(builder.InitialCatalog))
+        {
+            throw new ArgumentException("The connection string must include a database name", nameof(connectionString));
+        }
+
+        Database = builder.InitialCatalog;
+        if (Database.ToUpperInvariant() is "MASTER" or "MODEL" or "MSDB" or "TEMPDB")
+        {
+            throw new ArgumentException($"{Database} is a system database. DbBackup only handles your own databases", nameof(connectionString));
+        }
+
+        _connectionString = connectionString;
+    }
+
+    /// <summary>The database that will be backed up.</summary>
+    public string Database { get; }
+
+    /// <summary>
+    /// Makes a full backup in a new file and never replaces an older one.
+    /// It does not disturb other backup jobs on the same database.
+    /// </summary>
+    /// <param name="folder">
+    /// A full path, such as <c>D:\Backups</c> or <c>\\nas\backups</c>. SQL Server writes the file itself,
+    /// so this must be a folder that the SQL Server computer can reach.
+    /// </param>
+    /// <param name="cancellationToken">Stops the backup. An unfinished file may stay in the folder.</param>
+    /// <exception cref="BackupFailedException">The backup could not be made.</exception>
+    public async Task<BackupFile> BackupAsync(string folder, CancellationToken cancellationToken = default)
+    {
+        var path = FilePath(folder, Database, DateTime.Now);
+        try
+        {
+            using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            using var command = connection.CreateCommand();
+
+            // CHECKSUM makes SQL Server stop if a page is already damaged, instead of saving the damage.
+            command.CommandText = "BACKUP DATABASE @database TO DISK = @path WITH COPY_ONLY, CHECKSUM";
+            command.CommandTimeout = 0;
+            command.Parameters.AddWithValue("@database", Database);
+            command.Parameters.AddWithValue("@path", path);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqlException e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The backup was cancelled", e, cancellationToken);
+        }
+        catch (SqlException e)
+        {
+            throw new BackupFailedException(SqlProblem.WhenBackingUp(e, folder), e);
+        }
+
+        return new BackupFile(path);
+    }
+
+    internal static string FilePath(string folder, string database, DateTime now)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) throw new ArgumentException("A folder is required", nameof(folder));
+
+        // The path belongs to the SQL Server computer, which can be Linux while this one is Windows.
+        var linux = folder[0] == '/';
+        var separator = linux ? '/' : '\\';
+        var fullFolder = (linux ? folder : folder.Replace('/', '\\')).TrimEnd(separator);
+        var isFull = linux || fullFolder.StartsWith(@"\\", StringComparison.Ordinal)
+            || (folder.Length > 2 && folder[1] == ':' && folder[2] is '\\' or '/');
+        if (!isFull) throw new ArgumentException($"Use a full path, such as D:\\Backups. This is not one: {folder}", nameof(folder));
+
+        var safeName = string.Concat(database.Select(c => c < ' ' || "\\/:*?\"<>|".Contains(c) ? '_' : c));
+        return $"{fullFolder}{separator}{safeName}_{now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture)}.bak";
+    }
+}
+
+/// <summary>The backup could not be made. The message explains why in plain words.</summary>
+public sealed class BackupFailedException : Exception
+{
+    internal BackupFailedException(string message, Exception inner) : base(message, inner)
+    {
+    }
+}
