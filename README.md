@@ -10,6 +10,8 @@ A backup file can look fine and still be useless on the day you need it. DbBacku
 - **New and old .NET.** Targets .NET 8 and .NET Framework 4.6.2.
 
 > Version 0.1. It is new, so try it with a test database first.
+>
+> **Not on NuGet yet.** The install command below will work once it is published. Until this note is gone, please do not install a package called `DbBackup` from NuGet.
 
 ```sh
 dotnet add package DbBackup
