@@ -168,6 +168,8 @@ public sealed class DriveTests : IDisposable
         var deleted = await cloud.DeleteOldAsync("Shop", keepDays: 7, keepAtLeast: 3);
         Assert.Equal(names.Take(2), deleted.OrderBy(n => n));
         Assert.Equal([.. names.Skip(2), other], fake.FileNames);
+        Assert.Equal([names[2]], await cloud.KeepNewestAsync("Shop", 2));
+        Assert.Equal([.. names.Skip(3), other], fake.FileNames);
     }
 
     [Fact]

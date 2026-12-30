@@ -60,7 +60,7 @@ if (result.Works)
         secretKey: Environment.GetEnvironmentVariable("S3_SECRET")!);
 
     await backup.UploadAsync(cloud, password);
-    await cloud.DeleteOldAsync("Shop", keepDays: 30);
+    await cloud.KeepNewestAsync("Shop", 10);
 }
 ```
 
@@ -97,11 +97,18 @@ Files use the public [age](https://age-encryption.org) format. So you can also o
 ## Delete old backups
 
 ```csharp
-database.DeleteOld(@"D:\Backups", keepDays: 14);         // in a folder
-await cloud.DeleteOldAsync("Shop", keepDays: 30);        // in the cloud
+// Keep the latest 10 and delete the rest
+database.KeepNewest(@"D:\Backups", 10);                  // in a folder
+await cloud.KeepNewestAsync("Shop", 10);                 // in the cloud
+
+// Or keep everything from the last 30 days
+database.DeleteOld(@"D:\Backups", keepDays: 30);
+await cloud.DeleteOldAsync("Shop", keepDays: 30);
 ```
 
-- The newest 3 always stay, even if they are old. So if backups stop working, the last good ones do not disappear. Change it with `keepAtLeast`.
+DbBackup has no timer. Call these after each backup, for example from a daily Windows Task Scheduler job.
+
+- With `keepDays`, the newest 3 always stay, even if they are old. So if backups stop working, the last good ones do not disappear. Change it with `keepAtLeast`.
 - Only files that DbBackup made and named for this database are deleted.
 - **Safer for S3 and Azure:** use a key that can only add files, and let a lifecycle rule of the service delete old ones. Then someone who breaks into your computer cannot delete your backups.
 

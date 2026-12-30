@@ -207,6 +207,10 @@ public sealed class BackupTests(TestServer server) : IDisposable
         Assert.Equal([Path.GetFileName(old)], database.DeleteOld(folder, keepDays: 7, keepAtLeast: 1));
         Assert.True(File.Exists(current.Path));
         Assert.Equal(2, Directory.GetFiles(folder).Length);
+
+        var newer = await database.BackupAsync(folder);
+        Assert.Equal([Path.GetFileName(current.Path)], database.KeepNewest(folder, 1));
+        Assert.True(File.Exists(newer.Path));
     }
 
     [Fact]

@@ -20,12 +20,28 @@ public abstract class CloudStorage : IDisposable
     /// <param name="cancellationToken">Stops the work.</param>
     /// <returns>The names of the deleted files.</returns>
     /// <exception cref="CloudBackupException">The storage service refused or could not be reached.</exception>
-    public async Task<IReadOnlyList<string>> DeleteOldAsync(
-        string database, int keepDays, int keepAtLeast = 3, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> DeleteOldAsync(
+        string database, int keepDays, int keepAtLeast = 3, CancellationToken cancellationToken = default) =>
+        DeleteAsync(database, names => OldBackups.Choose(names, database, keepDays, keepAtLeast, DateTime.Now), cancellationToken);
+
+    /// <summary>
+    /// Keeps the newest backups of one database and deletes the rest, whatever their age.
+    /// Only files that DbBackup made and named are deleted. Call it after a new backup has been uploaded.
+    /// </summary>
+    /// <param name="database">The database name.</param>
+    /// <param name="count">How many backups stay.</param>
+    /// <param name="cancellationToken">Stops the work.</param>
+    /// <returns>The names of the deleted files.</returns>
+    /// <exception cref="CloudBackupException">The storage service refused or could not be reached.</exception>
+    public Task<IReadOnlyList<string>> KeepNewestAsync(string database, int count, CancellationToken cancellationToken = default) =>
+        DeleteAsync(database, names => OldBackups.AllButNewest(names, database, count), cancellationToken);
+
+    private async Task<IReadOnlyList<string>> DeleteAsync(
+        string database, Func<IEnumerable<string>, List<string>> choose, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(database)) throw new ArgumentException("A database name is required", nameof(database));
         var files = await ListAsync(OldBackups.SafeName(database) + "_", cancellationToken).ConfigureAwait(false);
-        var old = OldBackups.Choose(files.Select(f => f.Name), database, keepDays, keepAtLeast, DateTime.Now);
+        var old = choose(files.Select(f => f.Name));
         foreach (var file in files.Where(f => old.Contains(f.Name))) await DeleteAsync(file, cancellationToken).ConfigureAwait(false);
         return old;
     }

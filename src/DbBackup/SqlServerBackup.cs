@@ -75,10 +75,23 @@ public sealed class SqlServerBackup
     /// <param name="keepDays">Backups younger than this stay.</param>
     /// <param name="keepAtLeast">This many of the newest backups always stay, whatever their age.</param>
     /// <returns>The names of the deleted files.</returns>
-    public IReadOnlyList<string> DeleteOld(string folder, int keepDays, int keepAtLeast = 3)
+    public IReadOnlyList<string> DeleteOld(string folder, int keepDays, int keepAtLeast = 3) =>
+        Delete(folder, names => OldBackups.Choose(names, Database, keepDays, keepAtLeast, DateTime.Now));
+
+    /// <summary>
+    /// Keeps the newest backups of this database in a folder and deletes the rest, whatever their age.
+    /// Only files that DbBackup made and named are deleted. Call it after a new backup has passed its test.
+    /// </summary>
+    /// <param name="folder">The folder, as this computer sees it.</param>
+    /// <param name="count">How many backups stay.</param>
+    /// <returns>The names of the deleted files.</returns>
+    public IReadOnlyList<string> KeepNewest(string folder, int count) =>
+        Delete(folder, names => OldBackups.AllButNewest(names, Database, count));
+
+    private static List<string> Delete(string folder, Func<IEnumerable<string>, List<string>> choose)
     {
         var files = new DirectoryInfo(folder).GetFiles().ToDictionary(f => f.Name);
-        var old = OldBackups.Choose(files.Keys, Database, keepDays, keepAtLeast, DateTime.Now);
+        var old = choose(files.Keys);
         foreach (var name in old) files[name].Delete();
         return old;
     }

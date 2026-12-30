@@ -21,7 +21,15 @@ internal static class OldBackups
     public static List<string> Choose(IEnumerable<string> names, string database, int keepDays, int keepAtLeast, DateTime now)
     {
         if (keepDays < 1) throw new ArgumentOutOfRangeException(nameof(keepDays), "Keep backups for at least 1 day");
-        if (keepAtLeast < 1) throw new ArgumentOutOfRangeException(nameof(keepAtLeast), "Keep at least 1 backup");
+
+        // The newest ones stay whatever their age. If backups stop working, the last good ones must not disappear.
+        return AllButNewest(names, database, keepAtLeast, olderThan: now.AddDays(-keepDays));
+    }
+
+    /// <summary>Returns everything except the newest ones, with the same care about names.</summary>
+    public static List<string> AllButNewest(IEnumerable<string> names, string database, int keep, DateTime? olderThan = null)
+    {
+        if (keep < 1) throw new ArgumentOutOfRangeException(nameof(keep), "Keep at least 1 backup");
 
         var pattern = new Regex($@"^{Regex.Escape(SafeName(database))}_(\d{{8}}_\d{{6}}_\d{{3}})\.bak(\.age)?\z", RegexOptions.CultureInvariant);
         var ours = new List<(string Name, DateTime Time)>();
@@ -34,7 +42,6 @@ internal static class OldBackups
             }
         }
 
-        // The newest ones stay whatever their age. If backups stop working, the last good ones must not disappear.
-        return [.. ours.OrderByDescending(b => b.Time).Skip(keepAtLeast).Where(b => b.Time < now.AddDays(-keepDays)).Select(b => b.Name)];
+        return [.. ours.OrderByDescending(b => b.Time).Skip(keep).Where(b => olderThan is null || b.Time < olderThan).Select(b => b.Name)];
     }
 }

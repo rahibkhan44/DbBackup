@@ -104,6 +104,20 @@ public class OldBackupsTests
     }
 
     [Fact]
+    public void Keeps_the_latest_10_and_deletes_the_11th()
+    {
+        var names = Enumerable.Range(0, 10).Select(day => Name(day)).ToList();
+        Assert.Empty(OldBackups.AllButNewest(names, "Shop", 10));
+        names.Insert(0, Name(-1));
+        Assert.Equal([Name(9)], OldBackups.AllButNewest(names, "Shop", 10));
+
+        // Also when many were made on one day, and never a file of another database.
+        var sameDay = Enumerable.Range(0, 15).Select(minute => OldBackups.FileName("Shop", Now.AddMinutes(minute))).ToList();
+        Assert.Equal(sameDay.Take(5), OldBackups.AllButNewest([.. sameDay, Name(90, "Shop2")], "Shop", 10).OrderBy(n => n));
+        Assert.Throws<ArgumentOutOfRangeException>(() => OldBackups.AllButNewest(names, "Shop", 0));
+    }
+
+    [Fact]
     public void Never_touches_other_files()
     {
         string[] names =
@@ -279,6 +293,7 @@ public abstract class CloudTests(TestServer server)
         Assert.Equal([names[3]], await cloud.DeleteOldAsync(database, keepDays: 7, keepAtLeast: 3));
         Assert.Empty(await cloud.DeleteOldAsync(database, keepDays: 7, keepAtLeast: 3));
         Assert.Equal([names[2]], await cloud.DeleteOldAsync(database, keepDays: 7, keepAtLeast: 1));
-        await BackupFile.DownloadAsync(cloud, names[1], Password, NewFolder());
+        Assert.Equal([names[1]], await cloud.KeepNewestAsync(database, 1));
+        await BackupFile.DownloadAsync(cloud, names[0], Password, NewFolder());
     }
 }
