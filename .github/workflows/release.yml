@@ -1,0 +1,62 @@
+name: release
+
+# Publishes to nuget.org with Trusted Publishing, so no API key is stored.
+# The nuget.org policy uses this file's name. Renaming the file breaks publishing.
+# The version comes from src/DbBackup/DbBackup.csproj.
+
+on:
+  workflow_dispatch:
+
+concurrency: release
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    # Windows, because the tests need LocalDB and .NET Framework.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      id-token: write # lets nuget.org check that this workflow is really ours
+      contents: write # creates the tag and the GitHub release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - run: dotnet test test/DbBackup.Tests -c Release
+
+      - name: Pack
+        id: pack
+        run: |
+          dotnet pack src/DbBackup -c Release -o artifacts -p:ContinuousIntegrationBuild=true
+          echo "version=$(dotnet msbuild src/DbBackup -getProperty:Version | tr -d '\r')" >> "$GITHUB_OUTPUT"
+
+      # Just before the push, because the key only lives for an hour.
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: Rahib-Khan
+
+      # The symbols package next to it is sent too.
+      - name: Push to NuGet
+        env:
+          NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: dotnet nuget push "artifacts/DbBackup.$VERSION.nupkg" --api-key "$NUGET_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag already exists"
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --title "DbBackup $VERSION" \
+              --notes "Install: \`dotnet add package DbBackup --version $VERSION\`. See the [README](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md)."
+          fi

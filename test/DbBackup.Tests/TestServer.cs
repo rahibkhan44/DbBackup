@@ -25,7 +25,7 @@ public sealed class TestServer : IDisposable
         Run($"""
             USE [{Database}];
             CREATE TABLE dbo.Orders (Id int PRIMARY KEY, Note char(2000) NOT NULL);
-            INSERT dbo.Orders SELECT value, CONCAT('{Marker}-', value) FROM GENERATE_SERIES(1, 500);
+            INSERT dbo.Orders SELECT n, CONCAT('{Marker}-', n) FROM (SELECT TOP (500) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_columns) numbers;
             CREATE TABLE dbo.Empty (Id int);
             """);
     }

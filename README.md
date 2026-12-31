@@ -153,7 +153,7 @@ It is a quick check that does not restore anything. In our tests we change one l
 
 ## Development
 
-The tests need Windows and LocalDB 2022 or newer. They create a LocalDB instance called `DbBackupTest` and use nothing else.
+The tests need Windows and LocalDB. They create a LocalDB instance called `DbBackupTest` and use nothing else.
 The S3 and Azure tests are skipped unless `DBBACKUP_TEST_S3` and `DBBACKUP_TEST_AZURE` point to test servers.
 
 ```sh
