@@ -67,6 +67,7 @@ public sealed class BackupFile
                 await Sql.RunAsync(connection, restore, CancellationToken.None).ConfigureAwait(false);
                 await Sql.RunAsync(connection, $"DBCC CHECKDB ({Sql.Text(name)}) WITH NO_INFOMSGS, ALL_ERRORMSGS", cancellationToken).ConfigureAwait(false);
                 result.Tables = await CountRowsAsync(connection, name, cancellationToken).ConfigureAwait(false);
+                result.Warning = await PageChecksumWarningAsync(connection, name, cancellationToken).ConfigureAwait(false);
                 result.Status = TestStatus.Works;
             }
         }
@@ -226,6 +227,16 @@ public sealed class BackupFile
         }
 
         return tables;
+    }
+
+    // Without page checksums, CHECKDB sees a changed letter or number as normal data. The copy keeps the setting of the real database.
+    private static async Task<string?> PageChecksumWarningAsync(SqlConnection connection, string name, CancellationToken cancellationToken)
+    {
+        using var command = Sql.Command(connection, $"SELECT page_verify_option_desc FROM sys.databases WHERE name = {Sql.Text(name)}");
+        var setting = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        return setting == "CHECKSUM"
+            ? null
+            : $"This database does not use page checksums (PAGE_VERIFY is {setting}), so changed values may not be noticed. Set PAGE_VERIFY to CHECKSUM, then rebuild the indexes";
     }
 
     // Uses a new connection, because the first one may be broken or cancelled.

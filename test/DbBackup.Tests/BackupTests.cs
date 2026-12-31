@@ -36,6 +36,22 @@ public sealed class BackupTests(TestServer server) : IDisposable
         stream.WriteByte((byte)'X');
     }
 
+    // A rebuild leaves the old page in the file too, so the first match may be a page that is no longer used.
+    private static void DamageEveryCopyOfTheRow(FileStream stream)
+    {
+        var bytes = new byte[stream.Length];
+        var read = 0;
+        while (read < bytes.Length) read += stream.Read(bytes, read, bytes.Length - read);
+        var text = Encoding.ASCII.GetString(bytes);
+        var position = text.IndexOf(TestServer.Marker, StringComparison.Ordinal);
+        Assert.True(position > 0, "the row was not found in the backup");
+        for (; position > 0; position = text.IndexOf(TestServer.Marker, position + 1, StringComparison.Ordinal))
+        {
+            stream.Position = position;
+            stream.WriteByte((byte)'X');
+        }
+    }
+
     [Fact]
     public async Task A_good_backup_works()
     {
@@ -47,6 +63,8 @@ public sealed class BackupTests(TestServer server) : IDisposable
 
         Assert.True(result.Works, result + Environment.NewLine + result.Details);
         Assert.Null(result.Problem);
+        Assert.Null(result.Warning);
+        Assert.DoesNotContain("Warning", result.ToString());
         Assert.Null(result.LeftBehind);
         Assert.Equal(server.Database, result.Database);
         Assert.InRange(result.BackedUpAt!.Value, before, DateTime.Now.AddSeconds(2));
@@ -76,6 +94,58 @@ public sealed class BackupTests(TestServer server) : IDisposable
         var result = await TestAsync(CopyOf(backup.Path, "damaged-own.bak", DamageOneRow));
         Assert.Equal(TestStatus.Broken, result.Status);
         Assert.Contains("damaged or incomplete", result.Problem);
+    }
+
+    // A database whose rows were written with this setting. Returns the path of a backup without checksums.
+    private string BackupOfDatabaseWith(string pageVerify, string beforeBackup = "")
+    {
+        var name = "PageVerify" + Guid.NewGuid().ToString("N");
+        var path = Path.Combine(server.Folder, name + ".bak");
+        try
+        {
+            TestServer.Run($"CREATE DATABASE {name} ON (NAME = 'data', FILENAME = '{server.Folder}\\{name}.mdf') LOG ON (NAME = 'log', FILENAME = '{server.Folder}\\{name}.ldf')");
+            TestServer.Run($"ALTER DATABASE {name} SET PAGE_VERIFY {pageVerify}");
+            TestServer.Run($"USE {name}; CREATE TABLE dbo.Orders (Id int PRIMARY KEY, Note char(50)); INSERT dbo.Orders VALUES (1, '{TestServer.Marker}'); CHECKPOINT");
+            if (beforeBackup.Length > 0) TestServer.Run($"USE {name}; {beforeBackup}");
+            TestServer.Run($"BACKUP DATABASE {name} TO DISK = '{path}' WITH NO_CHECKSUM");
+        }
+        finally
+        {
+            TestServer.Run($"IF DB_ID('{name}') IS NOT NULL DROP DATABASE {name}");
+        }
+
+        return path;
+    }
+
+    [Theory]
+    [InlineData("NONE")]
+    [InlineData("TORN_PAGE_DETECTION")]
+    public async Task Warns_when_the_database_does_not_use_page_checksums(string setting)
+    {
+        var result = await TestAsync(BackupOfDatabaseWith(setting));
+        Assert.True(result.Works, result + Environment.NewLine + result.Details);
+        Assert.Contains($"PAGE_VERIFY is {setting}", result.Warning);
+        Assert.Contains("Warning: ", result.ToString());
+    }
+
+    [Fact]
+    public async Task Damage_without_page_checksums_is_not_found_but_there_is_a_warning()
+    {
+        var result = await TestAsync(CopyOf(BackupOfDatabaseWith("NONE"), "damaged-none.bak", DamageOneRow));
+        Assert.True(result.Works, result + Environment.NewLine + result.Details);
+        Assert.NotNull(result.Warning);
+    }
+
+    // The README explains this limit: a page gets its checksum only when it is written again.
+    [Theory]
+    [InlineData("", TestStatus.Works)]
+    [InlineData("ALTER INDEX ALL ON dbo.Orders REBUILD;", TestStatus.Broken)]
+    public async Task Switching_checksums_on_protects_old_rows_only_after_a_rebuild(string rebuild, TestStatus expected)
+    {
+        var path = BackupOfDatabaseWith("NONE", $"ALTER DATABASE CURRENT SET PAGE_VERIFY CHECKSUM; {rebuild} CHECKPOINT");
+        var result = await TestAsync(CopyOf(path, $"damaged-switched-{expected}.bak", DamageEveryCopyOfTheRow));
+        Assert.True(result.Status == expected, result + Environment.NewLine + result.Details);
+        Assert.Null(result.Warning);
     }
 
     [Theory]

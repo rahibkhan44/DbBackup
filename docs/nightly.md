@@ -88,6 +88,7 @@ Get-ScheduledTaskInfo -TaskName "Shop backup" | Select-Object LastRunTime, LastT
 - **The account that runs the task** needs access to both servers and to the folder. LocalDB belongs to one Windows user, so use the same account you tested with.
 - **SQL Server writes the backup itself**, so its service also needs permission to write to the folder.
 - **A log only helps if someone reads it.** Send yourself a message where the program returns 1 or 2. Also check now and then that the last line is from last night, because a program that never started cannot warn you.
+- **"Works" with a "Warning" in the log** means the backup is fine, but the database has a setting that can hide damage. The README explains [how to fix it](https://github.com/rahibkhan44/DbBackup#page-checksums).
 - **A backup on the same computer is not enough.** If you use `UploadAsync`, call it inside `if (result.Works)`.
 - **Is the database too big to test every night?** Make the backup every night and test the newest one once a week.
 

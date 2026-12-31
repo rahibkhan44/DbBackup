@@ -41,6 +41,11 @@ public sealed class TestResult
     /// <summary>What went wrong, in plain words. Null when the backup works.</summary>
     public string? Problem { get; internal set; }
 
+    /// <summary>
+    /// Set when the backup works, but the database has a setting that can hide some damage. Normally null.
+    /// </summary>
+    public string? Warning { get; internal set; }
+
     /// <summary>SQL Server's own messages, for whoever has to fix it.</summary>
     public string? Details { get; internal set; }
 
@@ -65,7 +70,7 @@ public sealed class TestResult
     /// <summary>One line that says it all.</summary>
     public override string ToString() => Status switch
     {
-        TestStatus.Works => $"Works: {Database}, backed up {BackedUpAt:yyyy-MM-dd HH:mm}, {Tables.Count} tables, {Tables.Sum(t => t.Rows)} rows",
+        TestStatus.Works => $"Works: {Database}, backed up {BackedUpAt:yyyy-MM-dd HH:mm}, {Tables.Count} tables, {Tables.Sum(t => t.Rows)} rows{(Warning is null ? "" : $". Warning: {Warning}")}",
         TestStatus.Broken => $"Broken: {Problem}",
         _ => $"Not tested: {Problem}",
     };

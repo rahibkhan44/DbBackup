@@ -61,6 +61,7 @@ catch (Exception e) when (e is BackupFailedException or CloudBackupException or 
 - **The local backup comes first.** A missing cloud setting or a failed upload must never stop the backup and its test. Check cloud settings just before the upload.
 - **The test server must not be the live server.** LocalDB is fine for small databases. It must be the same SQL Server version or newer.
 - **`NotTested` is not `Broken`.** It says nothing about the backup, for example because the test server was off. Keep the file, and do not tell the user it is damaged.
+- **Pass on `result.Warning`.** It is set when the backup works but the database does not use page checksums, so some damage cannot be found. `result.ToString()` includes it. The fix changes the live database, so tell the user and do not run it yourself.
 - **SQL Server writes the file, not the app.** The folder is a full path on the SQL Server computer, and its service account needs write permission. `UploadAsync`, `KeepNewest` and `DeleteOld` run in the app, so the app must see the same path.
 - **Read keys and the password from the environment or a secret store.** Never write them in code. Tell the user to keep a copy of the password on another device: without it, nobody can open the cloud copy.
 - **DbBackup has no timer.** Use Windows Task Scheduler or the app's own scheduler. Do not add retries around uploads, because short network failures are retried already.

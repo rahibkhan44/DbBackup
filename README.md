@@ -119,6 +119,7 @@ DbBackup has no timer. [This guide](https://github.com/rahibkhan44/DbBackup/blob
 | `NotTested` | The test could not be finished, for example because the disk is full. Nothing is known about the backup |
 
 `Problem` explains it in plain words. `Details` has SQL Server's own messages. `Tables` lists every table with its number of rows.
+`Warning` is set when the backup works, but the database has a setting that can hide damage. See [Page checksums](#page-checksums).
 
 ## The test server
 
@@ -135,6 +136,21 @@ If the program is closed in the middle of a test, that copy stays on the test se
 ## Why not `RESTORE VERIFYONLY`?
 
 It is a quick check that does not restore anything. In our tests we change one letter inside a backup made without checksums. `VERIFYONLY` says the file is fine. DbBackup reports it as broken.
+
+## Page checksums
+
+SQL Server can only notice a changed letter or number if the page it is on has a checksum. Without one, the wrong value looks like normal data, and even `DBCC CHECKDB` finds nothing.
+
+New databases use page checksums. One that started on a very old SQL Server may not, and then `Works` comes with a `Warning`. To fix it:
+
+```sql
+ALTER DATABASE Shop SET PAGE_VERIFY CHECKSUM;
+ALTER INDEX ALL ON dbo.Orders REBUILD;   -- for every table
+```
+
+The rebuild matters, because a page gets its checksum only when it is written again. A table without a clustered index also needs `ALTER TABLE dbo.Orders REBUILD`. Rebuilding a big table takes time and can block its users.
+
+**What DbBackup cannot see:** if the setting is on but old pages were never written again, there is no warning. A rebuild also cannot repair values that are already wrong.
 
 ## Using an AI coding agent?
 
