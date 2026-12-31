@@ -16,10 +16,10 @@
 
   <PropertyGroup>
     <PackageId>DbBackup</PackageId>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Authors>Rahib Khan</Authors>
     <Description>Back up a SQL Server database, prove the backup works by restoring a temporary copy, and keep it encrypted in S3, Azure, Google Drive or OneDrive.</Description>
-    <PackageTags>sql-server;sqlserver;mssql;backup;restore;restore-test;verify;bak;checkdb;localdb;s3;azure;google-drive;onedrive;encryption</PackageTags>
+    <PackageTags>sql-server;sqlserver;mssql;backup;database-backup;restore;restore-test;backup-verification;bak;checkdb;localdb;s3;azure;google-drive;onedrive;encryption</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/rahibkhan44/DbBackup</PackageProjectUrl>
@@ -40,6 +40,8 @@
     <!-- Keeps the Google and Microsoft sign-in readable only for the same Windows user. -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.21" />
     <InternalsVisibleTo Include="DbBackup.Tests" />
+    <!-- Guidance for AI coding agents, in the format of agentskills.io. "dotnet-package-skills install" copies it into a repository. -->
+    <None Include="skills/**/*" Pack="true" PackagePath="skills/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 

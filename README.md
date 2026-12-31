@@ -136,6 +136,15 @@ If the program is closed in the middle of a test, that copy stays on the test se
 
 It is a quick check that does not restore anything. In our tests we change one letter inside a backup made without checksums. `VERIFYONLY` says the file is fine. DbBackup reports it as broken.
 
+## Using an AI coding agent?
+
+The package includes a short [skill](https://github.com/rahibkhan44/DbBackup/blob/main/src/DbBackup/skills/dbbackup-usage/SKILL.md) that shows an agent how to use it safely. To copy it into your repository:
+
+```sh
+dotnet tool install --global dotnet-package-skills --prerelease
+dotnet-package-skills install
+```
+
 ## Good to know
 
 - **SQL Server writes the backup file, not your app.** The folder must be one that the SQL Server computer can reach, and its service account needs permission to write there.
