@@ -80,7 +80,7 @@ if (!drive.IsSignedIn) await drive.SignInAsync();
 After that, uploads need nobody. If a user ends the permission, you get a `CloudBackupException` that says "Sign in again", so show that message to a person.
 While a Google project has the status "Testing", Google ends every sign-in after 7 days. Set it to "In production" before you give the app to users.
 
-> **How this was tested:** S3 with a SeaweedFS server and Azure with Microsoft's emulator. Google Drive and OneDrive only with a strict imitation, **not yet with real accounts**.
+> **How this was tested:** Google Drive with a real account, S3 with a SeaweedFS server and Azure with Microsoft's emulator. OneDrive only with a strict imitation, **not yet with a real account**.
 
 ### Get it back
 
