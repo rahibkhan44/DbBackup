@@ -7,10 +7,14 @@ internal static class SqlProblem
 {
     public const string Incomplete = "The backup file is damaged or incomplete";
 
-    public static string WhenBackingUp(SqlException e, string folder) => FirstMatch(e, number => number switch
+    public static string WhenBackingUp(SqlException e, string database, string folder) => NeverConnected(e)
+        ? "Cannot connect to SQL Server. Check the server name, and that SQL Server is running"
+        : FirstMatch(e, number => number switch
     {
+        4060 or 911 => $"SQL Server cannot open the database {database}. Check its name, and that this login may use it",
+        18456 => "SQL Server refused the login. Check the user name and password",
         3201 => $"SQL Server cannot write to {folder}. The folder must exist on the SQL Server computer, and the SQL Server service needs permission to write there",
-        262 or 916 or 18456 or 4060 => "This login is not allowed to back up the database. It needs the db_backupoperator role",
+        262 or 916 => "This login is not allowed to back up the database. It needs the db_backupoperator role",
         3202 or 112 => $"Writing to {folder} failed. The disk may be full or disconnected",
         3043 or 824 => "The database itself is damaged, so SQL Server stopped the backup. Run DBCC CHECKDB on it",
         _ => null,
@@ -18,6 +22,11 @@ internal static class SqlProblem
 
     public static (TestStatus Status, string Problem) WhenTesting(SqlException e, string path)
     {
+        if (NeverConnected(e))
+        {
+            return (TestStatus.NotTested, "Cannot connect to the test server. Check the server name, and that SQL Server is running");
+        }
+
         // Reasons that say nothing about the backup come first, so a good backup is never called broken.
         var notTested = FirstMatch(e, number => number switch
         {
@@ -26,7 +35,8 @@ internal static class SqlProblem
             33111 => "This backup is encrypted. Install its certificate on the test server first. You will need the same certificate in a real emergency",
             3257 or 1105 or 5149 => "The test server does not have enough free disk space",
             1827 => "The database is too big for this edition of SQL Server. Express and LocalDB have a size limit",
-            262 or 3110 or 18456 or 4060 => "This login is not allowed to restore databases on the test server. It needs the dbcreator role",
+            18456 => "The test server refused the login. Check the user name and password",
+            262 or 3110 => "This login is not allowed to restore databases on the test server. It needs the dbcreator role",
             _ => null,
         });
         if (notTested is not null) return (TestStatus.NotTested, notTested);
@@ -46,6 +56,9 @@ internal static class SqlProblem
     /// <summary>The first few messages. Heavy damage can produce hundreds.</summary>
     public static string Details(SqlException e) =>
         string.Join(Environment.NewLine, e.Errors.Cast<SqlError>().Take(10).Select(error => $"{error.Number}: {error.Message}"));
+
+    // SqlClient only gives the error an ID when there was a connection.
+    private static bool NeverConnected(SqlException e) => e.ClientConnectionId == Guid.Empty;
 
     private static string? FirstMatch(SqlException e, Func<int, string?> explain) =>
         e.Errors.Cast<SqlError>().Select(error => explain(error.Number)).FirstOrDefault(text => text is not null);

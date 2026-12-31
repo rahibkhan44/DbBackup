@@ -122,7 +122,7 @@ public class OldBackupsTests
     {
         string[] names =
         [
-            Name(0), Name(90, "Shop2"), Name(90, "My Shop"), "Shop_full.bak", "Shop.bak", Name(90) + ".txt", "old " + Name(90),
+            Name(0), Name(90, "Shop2"), Name(90, "My Shop"), "Shop_full.bak", "Shop.bak", Name(90) + ".txt", Name(90) + ".broken", "old " + Name(90),
             "Shop_20269999_999999_999.bak", Name(90, "Shop_20260101_000000_000.bak"), Name(90).ToLowerInvariant(), Name(90) + "\n",
         ];
         Assert.Empty(OldBackups.Choose(names, "Shop", keepDays: 1, keepAtLeast: 1, Now));

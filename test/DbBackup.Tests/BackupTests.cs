@@ -115,7 +115,8 @@ public sealed class BackupTests(TestServer server) : IDisposable
         var path = server.PlainBackup("unreachable.bak");
         var result = await new BackupFile(path).TestAsync(@"Server=(localdb)\DbBackupDoesNotExist;Integrated Security=true;Connect Timeout=5");
         Assert.Equal(TestStatus.NotTested, result.Status);
-        Assert.NotNull(result.Problem);
+        Assert.Contains("Cannot connect to the test server", result.Problem);
+        Assert.NotNull(result.Details);
     }
 
     [Fact]
@@ -211,6 +212,16 @@ public sealed class BackupTests(TestServer server) : IDisposable
         var newer = await database.BackupAsync(folder);
         Assert.Equal([Path.GetFileName(current.Path)], database.KeepNewest(folder, 1));
         Assert.True(File.Exists(newer.Path));
+    }
+
+    [Theory]
+    [InlineData(TestServer.ConnectionString + ";Database=NoSuchShop", "cannot open the database NoSuchShop")]
+    [InlineData(@"Server=(localdb)\DbBackupDoesNotExist;Integrated Security=true;Connect Timeout=5;Database=Shop", "Cannot connect to SQL Server")]
+    [InlineData("Server=127.0.0.1,1;User ID=x;Password=x;Connect Timeout=5;Database=Shop", "Cannot connect to SQL Server")]
+    public async Task A_wrong_connection_gives_a_clear_error(string connectionString, string expected)
+    {
+        var error = await Assert.ThrowsAsync<BackupFailedException>(() => new SqlServerBackup(connectionString).BackupAsync(server.Folder));
+        Assert.Contains(expected, error.Message);
     }
 
     [Fact]

@@ -104,7 +104,7 @@ database.DeleteOld(@"D:\Backups", keepDays: 30);
 await cloud.DeleteOldAsync("Shop", keepDays: 30);
 ```
 
-DbBackup has no timer. Call these after each backup, for example from a daily Windows Task Scheduler job.
+DbBackup has no timer. [This guide](https://github.com/rahibkhan44/DbBackup/blob/main/docs/nightly.md) shows a small program that Windows Task Scheduler runs every night.
 
 - With `keepDays`, the newest 3 always stay, even if they are old. So if backups stop working, the last good ones do not disappear. Change it with `keepAtLeast`.
 - Only files that DbBackup made and named for this database are deleted.

@@ -61,7 +61,7 @@ public sealed class SqlServerBackup
         }
         catch (SqlException e)
         {
-            throw new BackupFailedException(SqlProblem.WhenBackingUp(e, folder), e);
+            throw new BackupFailedException(SqlProblem.WhenBackingUp(e, Database, folder), e);
         }
 
         return new BackupFile(path);

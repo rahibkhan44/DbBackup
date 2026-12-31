@@ -16,7 +16,7 @@
 
   <PropertyGroup>
     <PackageId>DbBackup</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>Rahib Khan</Authors>
     <Description>Back up a SQL Server database, prove the backup works by restoring a temporary copy, and keep it encrypted in S3, Azure, Google Drive or OneDrive.</Description>
     <PackageTags>sql-server;sqlserver;mssql;backup;restore;restore-test;verify;bak;checkdb;localdb;s3;azure;google-drive;onedrive;encryption</PackageTags>
