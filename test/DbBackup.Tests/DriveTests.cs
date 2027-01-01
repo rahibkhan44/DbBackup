@@ -172,6 +172,29 @@ public sealed class DriveTests : IDisposable
         Assert.Equal([.. names.Skip(3), other], fake.FileNames);
     }
 
+    [Theory]
+    [InlineData("Google")]
+    [InlineData("Microsoft")]
+    public async Task A_download_never_leaves_half_a_file_or_replaces_one(string kind)
+    {
+        var (_, cloud) = await SignedInAsync(kind);
+        var name = await NewFile("Shop.bak").UploadAsync(cloud, Password);
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "downloads")).FullName;
+
+        await FailsAsync("password is wrong", () => BackupFile.DownloadAsync(cloud, name, "other", folder));
+        Assert.Empty(Directory.GetFiles(folder));
+
+        var path = Path.Combine(folder, "Shop.bak");
+        File.WriteAllText(path, "already here");
+        var error = await Assert.ThrowsAsync<IOException>(() => BackupFile.DownloadAsync(cloud, name, Password, folder));
+        Assert.Contains(path, error.Message);
+        Assert.Equal("already here", File.ReadAllText(path));
+
+        File.Delete(path);
+        Assert.Equal(path, (await BackupFile.DownloadAsync(cloud, name, Password, folder)).Path);
+        Assert.Equal([path], Directory.GetFiles(folder));
+    }
+
     [Fact]
     public async Task OneDrive_does_not_replace_a_file()
     {

@@ -96,6 +96,15 @@ public class OldBackupsTests
         Assert.Equal([Name(8), Name(30) + ".age"], OldBackups.Choose(names, "Shop", keepDays: 7, keepAtLeast: 3, Now));
     }
 
+    // More young backups than keepAtLeast, so only the days can protect them.
+    [Fact]
+    public void Keeps_every_young_backup_even_when_there_are_many()
+    {
+        var names = Enumerable.Range(0, 11).Select(day => Name(day)).ToList();
+        Assert.Equal([Name(8), Name(9), Name(10)], OldBackups.Choose(names, "Shop", keepDays: 7, keepAtLeast: 3, Now));
+        Assert.Empty(OldBackups.Choose(names, "Shop", keepDays: 30, keepAtLeast: 3, Now));
+    }
+
     [Fact]
     public void Keeps_the_newest_ones_when_new_backups_stopped()
     {

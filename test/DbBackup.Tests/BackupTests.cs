@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Data.SqlClient;
 using Xunit;
 
 namespace DbBackup.Tests;
@@ -189,6 +190,18 @@ public sealed class BackupTests(TestServer server) : IDisposable
         Assert.NotNull(result.Details);
     }
 
+    // Dividing by zero says nothing about a backup, and DbBackup has no text for it.
+    [Fact]
+    public void An_unknown_error_is_not_called_broken()
+    {
+        var error = Assert.Throws<SqlException>(() => TestServer.Run("SELECT 1 / 0"));
+        var (status, problem) = SqlProblem.WhenTesting(error, "Shop.bak");
+        Assert.Equal(TestStatus.NotTested, status);
+        Assert.Equal($"The test failed: {error.Message}", problem);
+        Assert.Equal($"The backup failed: {error.Message}", SqlProblem.WhenBackingUp(error, "Shop", "D:\\"));
+        Assert.Equal($"8134: {error.Message}", SqlProblem.Details(error));
+    }
+
     [Fact]
     public async Task Tests_the_newest_full_backup_when_a_file_holds_several()
     {
@@ -338,6 +351,8 @@ public class PathTests
     [InlineData("Server=x")]
     [InlineData("Server=x;Database=master")]
     [InlineData("Server=x;Database=TempDb")]
+    [InlineData("Server=x;Database=model")]
+    [InlineData("Server=x;Database=msdb")]
     public void Refuses_a_missing_or_system_database(string connectionString) =>
         Assert.Throws<ArgumentException>(() => new SqlServerBackup(connectionString));
 }
